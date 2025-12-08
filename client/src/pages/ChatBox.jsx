@@ -3,15 +3,23 @@ import io from "socket.io-client";
 import axios from "axios";
 import { Form, Button, Card, Spinner } from "react-bootstrap";
 
-const socket = io("http://localhost:5000"); // ✅ connect to backend socket
+const socket = io("http://localhost:5000"); // ✅ single socket connection
 
-const ChatBox = ({ currentUserId, selectedUser, onNewLastMessage }) => {
+const ChatBox = ({
+  currentUserId,
+  selectedUser,
+  onNewLastMessage,
+  onShowProfile,
+}) => {
   const [messages, setMessages] = useState([]);
   const [messageInput, setMessageInput] = useState("");
   const [loading, setLoading] = useState(true);
+  const [isUnmatched, setIsUnmatched] = useState(false);
   const messageEndRef = useRef(null);
 
-  // ------------------ helper: format time (IST style) ------------------
+  const lastPreviewRef = useRef(0);
+  const PREVIEW_COOLDOWN_MS = 800;
+
   const formatTime = (dateValue) => {
     if (!dateValue) return "";
     const d = new Date(dateValue);
@@ -22,14 +30,12 @@ const ChatBox = ({ currentUserId, selectedUser, onNewLastMessage }) => {
     });
   };
 
-  // ------------------ update last message in sidebar ------------------
   const reportLastMessage = (msgText) => {
     if (onNewLastMessage && selectedUser?._id) {
       onNewLastMessage(selectedUser._id, msgText);
     }
   };
 
-  // auto-scroll to bottom on new messages
   useEffect(() => {
     messageEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
@@ -37,7 +43,10 @@ const ChatBox = ({ currentUserId, selectedUser, onNewLastMessage }) => {
   // ------------------ load chat history ------------------
   useEffect(() => {
     const fetchMessages = async () => {
-      if (!selectedUser?._id) return;
+      if (!selectedUser?._id || !currentUserId) return;
+      setLoading(true);
+      setIsUnmatched(false);
+
       try {
         const { data } = await axios.get(
           `http://localhost:5000/api/chat/${currentUserId}/${selectedUser._id}`
@@ -60,16 +69,15 @@ const ChatBox = ({ currentUserId, selectedUser, onNewLastMessage }) => {
       }
     };
     fetchMessages();
-  }, [selectedUser, currentUserId]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [selectedUser, currentUserId]);
 
-  // ------------------ socket: receive + seen updates ------------------
+  // ------------------ socket listeners ------------------
   useEffect(() => {
     if (currentUserId) {
       socket.emit("joinRoom", currentUserId);
     }
 
     const handleReceiveMessage = (msg) => {
-      // only append if it is from the selected user to me
       if (
         msg.senderId === selectedUser?._id &&
         msg.receiverId === currentUserId
@@ -82,7 +90,6 @@ const ChatBox = ({ currentUserId, selectedUser, onNewLastMessage }) => {
         setMessages((prev) => [...prev, withMeta]);
         reportLastMessage(withMeta.message);
 
-        // viewer (me) has chat open: mark their sent messages as seen
         socket.emit("markMessagesSeen", {
           viewerId: currentUserId,
           partnerId: selectedUser._id,
@@ -90,14 +97,9 @@ const ChatBox = ({ currentUserId, selectedUser, onNewLastMessage }) => {
       }
     };
 
-    const handleMessagesSeenUpdate = (payload) => {
-      // expected shape: { viewerId, partnerId }
-      if (!payload || !selectedUser?._id || !currentUserId) return;
+    const handleMessagesSeenUpdate = ({ viewerId, partnerId }) => {
+      if (!selectedUser?._id || !currentUserId) return;
 
-      const { viewerId, partnerId } = payload;
-
-      // if my chat partner is the viewer and I am the partnerId,
-      // mark all my outgoing messages in this chat as seen
       if (viewerId === selectedUser._id && partnerId === currentUserId) {
         setMessages((prev) =>
           prev.map((m) =>
@@ -114,9 +116,31 @@ const ChatBox = ({ currentUserId, selectedUser, onNewLastMessage }) => {
       socket.off("receiveMessage", handleReceiveMessage);
       socket.off("messagesSeenUpdate", handleMessagesSeenUpdate);
     };
-  }, [selectedUser, currentUserId]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [selectedUser, currentUserId]);
 
-  // when we open a chat with unread incoming messages, mark them seen
+  // ------------------ handle unmatch ------------------
+  useEffect(() => {
+    const handleUnmatchPair = ({ userIdA, userIdB }) => {
+      if (!currentUserId || !selectedUser?._id) return;
+
+      const me = String(currentUserId);
+      const partner = String(selectedUser._id);
+
+      const involvesUs =
+        (userIdA === me && userIdB === partner) ||
+        (userIdB === me && userIdA === partner);
+
+      if (!involvesUs) return;
+
+      setIsUnmatched(true);
+      setMessages([]);
+    };
+
+    socket.on("unmatch:pair", handleUnmatchPair);
+    return () => socket.off("unmatch:pair", handleUnmatchPair);
+  }, [currentUserId, selectedUser]);
+
+  // ------------------ mark incoming unseen messages ------------------
   useEffect(() => {
     if (!currentUserId || !selectedUser?._id || messages.length === 0) return;
 
@@ -130,7 +154,6 @@ const ChatBox = ({ currentUserId, selectedUser, onNewLastMessage }) => {
         partnerId: selectedUser._id,
       });
 
-      // optimistic update: mark their messages as seen locally
       setMessages((prev) =>
         prev.map((m) =>
           m.senderId === selectedUser._id ? { ...m, seen: true } : m
@@ -141,7 +164,7 @@ const ChatBox = ({ currentUserId, selectedUser, onNewLastMessage }) => {
 
   // ------------------ send message ------------------
   const handleSendMessage = () => {
-    if (!messageInput.trim() || !selectedUser?._id) return;
+    if (!messageInput.trim() || !selectedUser?._id || isUnmatched) return;
 
     const newMessage = {
       senderId: currentUserId,
@@ -154,7 +177,7 @@ const ChatBox = ({ currentUserId, selectedUser, onNewLastMessage }) => {
     const localCopy = {
       ...newMessage,
       createdAt: new Date().toISOString(),
-      seen: false, // will flip to true when other side views
+      seen: false,
     };
 
     setMessages((prev) => [...prev, localCopy]);
@@ -176,6 +199,36 @@ const ChatBox = ({ currentUserId, selectedUser, onNewLastMessage }) => {
       </div>
     );
   }
+
+  // ------------------ UPDATED: SEND FULL PROFILE DETAILS ------------------
+  const triggerProfilePreview = (options = {}) => {
+    const now = Date.now();
+    if (now - lastPreviewRef.current < PREVIEW_COOLDOWN_MS) return;
+    lastPreviewRef.current = now;
+
+    if (onShowProfile && selectedUser) {
+      onShowProfile({
+        _id: selectedUser._id,
+        name: selectedUser.name,
+        email: selectedUser.email,
+        profilePhoto: selectedUser.profilePhoto,
+
+        // ⭐⭐⭐ ADDED FIELDS ⭐⭐⭐
+        about: selectedUser.about,
+        skillsHave: selectedUser.skillsHave,
+        skillsWant: selectedUser.skillsWant,
+
+        ...options,
+      });
+    }
+  };
+
+  const handleNameKeyDown = (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      triggerProfilePreview();
+    }
+  };
 
   return (
     <div
@@ -219,8 +272,17 @@ const ChatBox = ({ currentUserId, selectedUser, onNewLastMessage }) => {
               height: "48px",
               objectFit: "cover",
               boxShadow: "0 4px 12px rgba(107,91,184,0.45)",
+              cursor: "pointer",
+              transition: "transform 0.12s ease",
             }}
+            onClick={(e) => {
+              e.stopPropagation();
+              triggerProfilePreview();
+            }}
+            role="button"
+            tabIndex={0}
           />
+
           <div>
             <h5
               className="fw-semibold mb-0"
@@ -228,15 +290,29 @@ const ChatBox = ({ currentUserId, selectedUser, onNewLastMessage }) => {
                 color: "#3e315f",
                 letterSpacing: "0.02em",
                 fontSize: "1.02rem",
+                cursor: "pointer",
+                display: "inline-block",
               }}
+              onClick={(e) => {
+                e.stopPropagation();
+                triggerProfilePreview();
+              }}
+              onKeyDown={handleNameKeyDown}
+              role="button"
+              tabIndex={0}
             >
               {selectedUser.name}
             </h5>
+
             <small
               className="text-muted"
-              style={{ color: "#9a93bb", fontSize: "0.78rem" }}
+              style={{
+                color: "#9a93bb",
+                fontSize: "0.78rem",
+                display: "block",
+              }}
             >
-              Chat live now
+              {isUnmatched ? "Chat closed (unmatched)" : "Chat live now"}
             </small>
           </div>
         </div>
@@ -287,6 +363,7 @@ const ChatBox = ({ currentUserId, selectedUser, onNewLastMessage }) => {
                     }}
                   >
                     <div>{msg.message}</div>
+
                     <div
                       style={{
                         display: "flex",
@@ -305,6 +382,7 @@ const ChatBox = ({ currentUserId, selectedUser, onNewLastMessage }) => {
                       >
                         {formatTime(msg.createdAt)}
                       </span>
+
                       {isOwn && (
                         <span
                           style={{
@@ -327,9 +405,12 @@ const ChatBox = ({ currentUserId, selectedUser, onNewLastMessage }) => {
               className="text-center text-muted"
               style={{ color: "#9b96b8", fontSize: "0.9rem" }}
             >
-              No messages yet. Say hi 👋
+              {isUnmatched
+                ? "This chat has been cleared / unmatched. You can’t send new messages."
+                : "No messages yet. Say hi 👋"}
             </p>
           )}
+
           <div ref={messageEndRef} />
         </div>
 
@@ -343,21 +424,30 @@ const ChatBox = ({ currentUserId, selectedUser, onNewLastMessage }) => {
         >
           <Form.Control
             type="text"
-            placeholder="Type a message..."
+            placeholder={
+              isUnmatched
+                ? "You can’t send messages in this chat"
+                : "Type a message..."
+            }
             value={messageInput}
             onChange={(e) => setMessageInput(e.target.value)}
+            disabled={isUnmatched}
             style={{
               borderRadius: "999px",
               border: "1px solid #c7c3e8",
               padding: "10px 15px",
               fontSize: "0.95rem",
               boxShadow: "0 2px 6px rgba(195,187,233,0.4)",
-              backgroundColor: "rgba(255,255,255,0.96)",
+              backgroundColor: isUnmatched
+                ? "rgba(240,240,245,0.9)"
+                : "rgba(255,255,255,0.96)",
             }}
           />
+
           <Button
             variant="primary"
             type="submit"
+            disabled={isUnmatched}
             className="ms-2 px-4 fw-semibold"
             style={{
               borderRadius: "999px",
@@ -365,11 +455,10 @@ const ChatBox = ({ currentUserId, selectedUser, onNewLastMessage }) => {
               border: "none",
               boxShadow: "0 4px 12px rgba(95,142,220,0.5)",
               fontSize: "0.9rem",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
               paddingInline: "18px",
               letterSpacing: "0.03em",
+              opacity: isUnmatched ? 0.6 : 1,
+              cursor: isUnmatched ? "not-allowed" : "pointer",
             }}
           >
             Send

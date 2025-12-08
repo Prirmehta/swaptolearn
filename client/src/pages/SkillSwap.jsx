@@ -46,7 +46,6 @@ function SkillSwap() {
   useEffect(() => {
     if (!socket) return;
 
-    // Confirm socket connection
     socket.on("connect", () => {
       console.log("🔌 Connected to socket server:", socket.id);
       if (currentUserId) {
@@ -62,7 +61,7 @@ function SkillSwap() {
     });
 
     // ✅ Listen for real-time match event (show popup on both browsers)
-    socket.on("match:created", (payload) => {
+    const handleMatchCreated = (payload) => {
       console.log("🎉 [Socket Event] Match created payload:", payload);
       if (!payload?.matched) return;
 
@@ -93,18 +92,49 @@ function SkillSwap() {
       }
 
       if (partner?.id && hasSeen(partner.id)) {
-        console.log("🛑 Popup suppressed (already seen) for partner:", partner.id);
+        console.log(
+          "🛑 Popup suppressed (already seen) for partner:",
+          partner.id
+        );
         return;
       }
 
       console.log("💚 Showing popup for user:", currentUserId);
       setMatchedWith(partner);
       setShowMatch(true);
-    });
+    };
+
+    // ✅ Listen for unmatch to re-allow profile in swipe stack
+    const handleUnmatchPair = ({ userIdA, userIdB }) => {
+      if (!currentUserId) return;
+
+      const me = String(currentUserId);
+      let other = null;
+
+      if (userIdA === me) other = userIdB;
+      else if (userIdB === me) other = userIdA;
+
+      if (!other) return;
+
+      console.log("♻️ SkillSwap received unmatch for pair:", {
+        me,
+        other,
+      });
+
+      // remove from matchedIds so this user can appear again in swipe list
+      setMatchedIds((prev) => prev.filter((id) => id !== other));
+
+      // clear "seen" so if they match again later, popup can show
+      localStorage.removeItem(seenKey(other));
+    };
+
+    socket.on("match:created", handleMatchCreated);
+    socket.on("unmatch:pair", handleUnmatchPair);
 
     return () => {
       console.log("🧹 Cleaning up socket listeners...");
-      socket.off("match:created");
+      socket.off("match:created", handleMatchCreated);
+      socket.off("unmatch:pair", handleUnmatchPair);
       socket.off("connect");
       socket.off("disconnect");
       socket.disconnect();
@@ -153,11 +183,14 @@ function SkillSwap() {
             setMatchedWith({
               id: partner._id,
               name: partner.name,
-              profilePhoto: partner.profilePhoto || "/default-avatar.png",
+              profilePhoto:
+                partner.profilePhoto || "/default-avatar.png",
             });
             setShowMatch(true);
           } else {
-            console.log("ℹ️ No missed match to show (already seen or none).");
+            console.log(
+              "ℹ️ No missed match to show (already seen or none)."
+            );
           }
         }
       } catch (err) {
@@ -170,10 +203,10 @@ function SkillSwap() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // ✅ Fetch all user profiles except logged-in
+  // ✅ Initial fetch of profiles
   useEffect(() => {
     const fetchProfiles = async () => {
-      console.log("📥 Fetching profiles...");
+      console.log("📥 Fetching profiles (initial)...");
       try {
         const { data } = await axios.get("http://localhost:5000/api/users", {
           headers: { Authorization: `Bearer ${token}` },
@@ -186,8 +219,47 @@ function SkillSwap() {
         setLoading(false);
       }
     };
-    fetchProfiles();
+    if (token) {
+      fetchProfiles();
+    }
   }, [token]);
+
+  // ✅ Polling: refresh profiles every 15 seconds (no manual refresh needed)
+  useEffect(() => {
+    if (!token) return;
+
+    let isMounted = true;
+
+    const refreshProfiles = async () => {
+      try {
+        const { data } = await axios.get("http://localhost:5000/api/users", {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+
+        if (!isMounted) return;
+
+        let list = Array.isArray(data) ? data : [];
+
+        // filter out mutual matches so they don't appear again in swipe stack
+        if (matchedIds.length > 0) {
+          list = list.filter(
+            (p) => !matchedIds.includes(String(p.userId || p._id))
+          );
+        }
+
+        setProfiles(list);
+      } catch (err) {
+        console.error("❌ Error refreshing profiles:", err);
+      }
+    };
+
+    const intervalId = setInterval(refreshProfiles, 15000); // 15 seconds
+
+    return () => {
+      isMounted = false;
+      clearInterval(intervalId);
+    };
+  }, [token, matchedIds]);
 
   // ✅ Whenever we know which IDs are mutual matches, remove them from the swipe list
   useEffect(() => {
@@ -236,7 +308,9 @@ function SkillSwap() {
           }
 
           if (!hasSeen(partner.id)) {
-            console.log("🎯 Mutual match (from like response), showing popup");
+            console.log(
+              "🎯 Mutual match (from like response), showing popup"
+            );
             setMatchedWith(partner);
             setShowMatch(true);
           } else {
@@ -264,7 +338,8 @@ function SkillSwap() {
         JSON.stringify({
           id: matchedWith.id,
           name: matchedWith.name,
-          profilePhoto: matchedWith.profilePhoto || "/default-avatar.png",
+          profilePhoto:
+            matchedWith.profilePhoto || "/default-avatar.png",
         })
       );
     }
@@ -422,7 +497,10 @@ function SkillSwap() {
                   </Badge>
                 ))
               ) : (
-                <p className="text-secondary mb-0" style={{ color: "#aaa7c5" }}>
+                <p
+                  className="text-secondary mb-0"
+                  style={{ color: "#aaa7c5" }}
+                >
                   Not mentioned
                 </p>
               )}
@@ -463,7 +541,10 @@ function SkillSwap() {
                   </Badge>
                 ))
               ) : (
-                <p className="text-secondary mb-0" style={{ color: "#9db0c7" }}>
+                <p
+                  className="text-secondary mb-0"
+                  style={{ color: "#9db0c7" }}
+                >
                   Not mentioned
                 </p>
               )}

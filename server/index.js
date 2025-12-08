@@ -12,31 +12,35 @@ import { Server } from "socket.io";
 
 import User from "./User.js";
 import Profile from "./Profile.js";
-import Chat from "./Chat.js"; // ✅ Chat model
+import Chat from "./Chat.js"; 
 import dashboardRoutes from "./dashboardRoutes.js";
 import userRoutes from "./userRoutes.js";
-import matchRoutes from "./matchRoutes.js"; // ✅ Match routes
+import matchRoutes from "./matchRoutes.js";
 
 dotenv.config();
 const app = express();
 const server = http.createServer(app);
 
-// ✅ Setup Socket.IO
+// ============================
+// 🔌  SOCKET.IO INITIALIZATION
+// ============================
 const io = new Server(server, {
   cors: {
-    origin: "http://localhost:5173", // frontend origin
-    methods: ["GET", "POST"],
+    origin: "http://localhost:5173",
+    methods: ["GET", "POST", "DELETE"],
   },
 });
 
-// ✅ Make io available to routes (for real-time match events)
+// Make io available everywhere
 app.set("io", io);
 
-// ✅ Socket.IO connection handling
+// ============================
+// 🔌 SOCKET.IO CONNECTION
+// ============================
 io.on("connection", (socket) => {
   console.log("🟢 User connected:", socket.id);
 
-  // ✅ Join user’s private room
+  // Join user's room
   socket.on("joinRoom", (userId) => {
     if (userId) {
       socket.join(userId);
@@ -44,20 +48,25 @@ io.on("connection", (socket) => {
     }
   });
 
-  // ✅ Handle chat messages (saved to DB + real-time emit)
+  // ============= CHAT MESSAGE HANDLER =============
   socket.on("sendMessage", async ({ senderId, receiverId, message }) => {
     try {
       if (!senderId || !receiverId || !message) return;
 
       const newMessage = new Chat({ senderId, receiverId, message });
-      await newMessage.save(); // 🔐 this keeps full history
+      await newMessage.save();
 
-      // Emit to receiver in real-time
-      io.to(receiverId).emit("receiveMessage", {
+      const payload = {
+        _id: newMessage._id,
         senderId,
+        receiverId,
         message,
         createdAt: newMessage.createdAt,
-      });
+        seen: newMessage.seen || false,
+      };
+
+      io.to(receiverId).emit("receiveMessage", payload);
+      io.to(senderId).emit("receiveMessage", payload);
 
       console.log(`💬 ${senderId} → ${receiverId}: ${message}`);
     } catch (error) {
@@ -65,35 +74,96 @@ io.on("connection", (socket) => {
     }
   });
 
-  // ✅ Disconnect
+  // ============= MARK MESSAGES AS SEEN =============
+  socket.on("markMessagesSeen", async ({ viewerId, partnerId }) => {
+    try {
+      if (!viewerId || !partnerId) return;
+
+      const seenAt = new Date();
+
+      await Chat.updateMany(
+        { senderId: partnerId, receiverId: viewerId, seen: { $ne: true } },
+        { $set: { seen: true, seenAt } }
+      );
+
+      io.to(partnerId).emit("messagesSeenUpdate", {
+        viewerId,
+        partnerId,
+        seenAt,
+      });
+    } catch (error) {
+      console.error("❌ Error marking messages as seen:", error);
+    }
+  });
+
+  // ============= CLEAR CHAT (optional via socket) =============
+  socket.on("clearConversation", async ({ userId, partnerId }) => {
+    try {
+      if (!userId || !partnerId) return;
+
+      await Chat.deleteMany({
+        $or: [
+          { senderId: userId, receiverId: partnerId },
+          { senderId: partnerId, receiverId: userId },
+        ],
+      });
+
+      console.log(`🧹 [socket] Cleared chat between ${userId} and ${partnerId}`);
+
+      io.to(userId).emit("conversationCleared", { userId, partnerId });
+      io.to(partnerId).emit("conversationCleared", { userId, partnerId });
+    } catch (error) {
+      console.error("❌ clearConversation error:", error);
+    }
+  });
+
+  // ======================================================
+  // 💔 **UNMATCH EVENT — BROADCAST TO BOTH USERS**
+  // ======================================================
+  socket.on("unmatchUsers", ({ userIdA, userIdB }) => {
+    if (!userIdA || !userIdB) return;
+
+    console.log(`💔 Unmatch event received for ${userIdA} & ${userIdB}`);
+
+    // Notify both accounts instantly
+    io.to(userIdA).emit("unmatch:pair", { userIdA, userIdB });
+    io.to(userIdB).emit("unmatch:pair", { userIdA, userIdB });
+  });
+
+  // Disconnect
   socket.on("disconnect", () => {
     console.log("🔴 User disconnected:", socket.id);
   });
 });
 
-// ✅ Middleware
+// ============================
+// EXPRESS MIDDLEWARE
+// ============================
 app.use(cors());
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
-// ✅ Ensure uploads folder exists
+// Upload directory
 if (!fs.existsSync("uploads")) fs.mkdirSync("uploads");
-
-// ✅ Serve uploaded files (images + PDFs)
 app.use("/uploads", express.static("uploads"));
 
-// ✅ MongoDB Connection
+// ============================
+// MONGO CONNECTION
+// ============================
 mongoose
   .connect(process.env.MONGO_URI)
   .then(() => console.log("✅ MongoDB connected"))
   .catch((err) => console.error("❌ MongoDB connection error:", err));
 
-// ✅ Multer setup for file uploads
+// ============================
+// MULTER FILE UPLOAD HANDLER
+// ============================
 const storage = multer.diskStorage({
   destination: "uploads/",
   filename: (req, file, cb) =>
     cb(null, Date.now() + path.extname(file.originalname)),
 });
+
 const upload = multer({
   storage,
   limits: { fileSize: 25 * 1024 * 1024 },
@@ -111,7 +181,9 @@ const upload = multer({
   },
 });
 
-// ✅ REGISTER
+// ============================
+// AUTH ROUTES
+// ============================
 app.post("/api/register", async (req, res) => {
   try {
     const { name, email, password, confirmPassword } = req.body;
@@ -123,20 +195,19 @@ app.post("/api/register", async (req, res) => {
       return res.status(400).json({ message: "Email already registered" });
 
     const hashed = await bcrypt.hash(password, 10);
-    const user = new User({ name, email, password: hashed });
-    await user.save();
+
+    await new User({ name, email, password: hashed }).save();
 
     res.status(201).json({ message: "Registration successful" });
   } catch (error) {
-    console.error("❌ Register Error:", error);
     res.status(500).json({ message: "Server error" });
   }
 });
 
-// ✅ LOGIN
 app.post("/api/login", async (req, res) => {
   try {
     const { email, password } = req.body;
+
     const user = await User.findOne({ email });
     if (!user)
       return res.status(400).json({ message: "User not found" });
@@ -149,26 +220,22 @@ app.post("/api/login", async (req, res) => {
       expiresIn: "1d",
     });
 
-    const existingProfile = await Profile.findOne({ userId: user._id });
+    const profile = await Profile.findOne({ userId: user._id });
 
     res.json({
       message: "Login successful",
       token,
       userId: user._id,
-      hasProfile: !!existingProfile,
+      hasProfile: !!profile,
     });
   } catch (error) {
-    console.error("❌ Login Error:", error);
     res.status(500).json({ message: "Server error" });
   }
 });
 
-// ✅ LOGOUT
-app.post("/api/logout", (req, res) => {
-  res.json({ message: "Logged out successfully" });
-});
-
-// ✅ CREATE / UPDATE PROFILE
+// ============================
+// PROFILE ROUTES
+// ============================
 app.post(
   "/api/profile",
   upload.fields([
@@ -192,26 +259,23 @@ app.post(
       if (!userId)
         return res.status(400).json({ message: "Missing userId" });
 
+      let profile = await Profile.findOne({ userId });
+
       const formattedSkillsHave = Array.isArray(skillsHave)
         ? skillsHave
-        : skillsHave
-        ? skillsHave.split(",").map((s) => s.trim())
-        : [];
+        : skillsHave?.split(",").map((s) => s.trim()) || [];
 
       const formattedSkillsWant = Array.isArray(skillsWant)
         ? skillsWant
-        : skillsWant
-        ? skillsWant.split(",").map((s) => s.trim())
-        : [];
+        : skillsWant?.split(",").map((s) => s.trim()) || [];
 
-      let profile = await Profile.findOne({ userId });
       const profileData = {
         userId,
         education,
         degree,
         yearCompleted,
         name: name || profile?.name || "Anonymous",
-        about: about || profile?.about || "No bio provided yet.",
+        about: about || profile?.about || "No bio yet",
         age,
         skillsHave: formattedSkillsHave,
         skillsWant: formattedSkillsWant,
@@ -226,28 +290,17 @@ app.post(
       if (profile) {
         Object.assign(profile, profileData);
         await profile.save();
-        res.json({
-          message: "Profile updated successfully",
-          next: "/dashboard",
-        });
-      } else {
-        const newProfile = new Profile(profileData);
-        await newProfile.save();
-        res.json({
-          message: "Profile created successfully",
-          next: "/dashboard",
-        });
+        return res.json({ message: "Profile updated", next: "/dashboard" });
       }
+
+      await new Profile(profileData).save();
+      res.json({ message: "Profile created", next: "/dashboard" });
     } catch (error) {
-      console.error("❌ Error saving profile:", error);
-      res
-        .status(500)
-        .json({ message: "Error saving profile", error: error.message });
+      res.status(500).json({ message: "Profile save error" });
     }
   }
 );
 
-// ✅ FETCH PROFILE
 app.get("/api/profile/:userId", async (req, res) => {
   try {
     const profile = await Profile.findOne({ userId: req.params.userId });
@@ -256,15 +309,17 @@ app.get("/api/profile/:userId", async (req, res) => {
 
     res.json({ profile });
   } catch (error) {
-    console.error("❌ Fetch Profile Error:", error);
-    res.status(500).json({ message: "Error fetching profile", error });
+    res.status(500).json({ message: "Profile fetch error" });
   }
 });
 
-// ✅ CHAT HISTORY (for reloading old messages)
+// ============================
+// CHAT ROUTES
+// ============================
 app.get("/api/chat/:senderId/:receiverId", async (req, res) => {
   try {
     const { senderId, receiverId } = req.params;
+
     const messages = await Chat.find({
       $or: [
         { senderId, receiverId },
@@ -274,17 +329,45 @@ app.get("/api/chat/:senderId/:receiverId", async (req, res) => {
 
     res.json(messages);
   } catch (error) {
-    console.error("❌ Chat History Error:", error);
-    res.status(500).json({ message: "Error fetching chat", error });
+    res.status(500).json({ message: "Chat fetch error" });
   }
 });
 
-// ✅ ROUTES
+app.delete("/api/chat/:userId/:partnerId", async (req, res) => {
+  try {
+    const { userId, partnerId } = req.params;
+
+    await Chat.deleteMany({
+      $or: [
+        { senderId: userId, receiverId: partnerId },
+        { senderId: partnerId, receiverId: userId },
+      ],
+    });
+
+    const ioInstance = req.app.get("io");
+    if (ioInstance) {
+      ioInstance.to(userId).emit("conversationCleared", { userId, partnerId });
+      ioInstance
+        .to(partnerId)
+        .emit("conversationCleared", { userId, partnerId });
+    }
+
+    res.json({ success: true });
+  } catch (error) {
+    res.status(500).json({ message: "Chat clear error" });
+  }
+});
+
+// ============================
+// ROUTING
+// ============================
 app.use("/api", dashboardRoutes);
 app.use("/api/users", userRoutes);
 app.use("/api/match", matchRoutes);
 
-// ✅ Start Server
+// ============================
+// START SERVER
+// ============================
 const PORT = process.env.PORT || 5000;
 server.listen(PORT, () =>
   console.log(`🚀 Server running on port ${PORT}`)

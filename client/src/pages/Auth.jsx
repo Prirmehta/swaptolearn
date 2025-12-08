@@ -77,6 +77,15 @@ function Auth() {
         >
           {isRegister ? "Create Account" : "Welcome Back"}
         </h2>
+         <p
+          style={{
+            color: "#6b7280",
+            fontSize: "0.9rem",
+            marginBottom: "2rem",
+          }}
+        >
+          {isRegister ? "Join SwapToLearn today" : "Sign in to continue learning"}
+        </p>
 
         <form onSubmit={handleSubmit}>
           {isRegister && (
