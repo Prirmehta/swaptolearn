@@ -34,7 +34,8 @@ function Auth() {
 
         // ✅ Redirect based on profile existence
         if (data.hasProfile) {
-          navigate("/dashboard"); // user already made profile
+          // ⬇️⬇️ THIS LINE CHANGED
+          navigate("/dashboard?section=heart"); // default: SkillSwap page
         } else {
           navigate("/profile"); // user must create profile
         }
@@ -51,21 +52,29 @@ function Auth() {
         display: "flex",
         justifyContent: "center",
         alignItems: "center",
-        background: "linear-gradient(135deg, #1a9cb7 0%, #4fd1c5 100%)",
-        fontFamily: "Poppins, sans-serif",
+        background: "linear-gradient(135deg, #e8d9ff 0%, #d0e7ff 100%)",
+        fontFamily: "Poppins, Inter, sans-serif",
       }}
     >
       <div
         style={{
-          background: "#fff",
-          padding: "2rem 3rem",
-          borderRadius: "1rem",
-          boxShadow: "0 4px 10px rgba(0,0,0,0.1)",
-          width: "350px",
+          background: "rgba(255,255,255,0.92)",
+          padding: "2.3rem 3.1rem",
+          borderRadius: "1.2rem",
+          boxShadow: "0 10px 30px rgba(75, 59, 116, 0.18)",
+          width: "360px",
           textAlign: "center",
+          backdropFilter: "blur(10px)",
         }}
       >
-        <h2 style={{ marginBottom: "1.5rem", color: "#1a9cb7" }}>
+        <h2
+          style={{
+            marginBottom: "1.5rem",
+            color: "#4b3b74",
+            fontWeight: 700,
+            letterSpacing: "0.5px",
+          }}
+        >
           {isRegister ? "Create Account" : "Welcome Back"}
         </h2>
 
@@ -117,26 +126,50 @@ function Auth() {
           <button
             type="submit"
             style={{
-              backgroundColor: "#1a9cb7",
-              color: "#fff",
+              background:
+                "linear-gradient(135deg, #7c6fb1 0%, #5f8edc 100%)",
+              color: "#ffffff",
               border: "none",
               padding: "0.7rem 2rem",
-              borderRadius: "0.5rem",
+              borderRadius: "0.6rem",
               cursor: "pointer",
               width: "100%",
               marginTop: "1rem",
               fontWeight: "600",
               fontSize: "1rem",
+              boxShadow: "0 6px 16px rgba(95, 142, 220, 0.35)",
+              transition: "transform 0.15s ease, box-shadow 0.15s ease",
+            }}
+            onMouseEnter={(e) => {
+              e.target.style.transform = "translateY(-1px)";
+              e.target.style.boxShadow =
+                "0 8px 18px rgba(95, 142, 220, 0.4)";
+            }}
+            onMouseLeave={(e) => {
+              e.target.style.transform = "translateY(0)";
+              e.target.style.boxShadow =
+                "0 6px 16px rgba(95, 142, 220, 0.35)";
             }}
           >
             {isRegister ? "Register" : "Login"}
           </button>
         </form>
 
-        <p style={{ marginTop: "1rem", color: "#555" }}>
+        <p
+          style={{
+            marginTop: "1.2rem",
+            color: "#5d547f",
+            fontSize: "0.95rem",
+          }}
+        >
           {isRegister ? "Already have an account?" : "Not registered yet?"}{" "}
           <span
-            style={{ color: "#1a9cb7", cursor: "pointer", fontWeight: "600" }}
+            style={{
+              color: "#6b5bb8",
+              cursor: "pointer",
+              fontWeight: "600",
+              textDecoration: "none",
+            }}
             onClick={() => setIsRegister(!isRegister)}
           >
             {isRegister ? "Login" : "Register"}
@@ -144,7 +177,13 @@ function Auth() {
         </p>
 
         {message && (
-          <p style={{ marginTop: "1rem", color: "#d9534f", fontSize: "0.9rem" }}>
+          <p
+            style={{
+              marginTop: "1rem",
+              color: "#d9534f",
+              fontSize: "0.9rem",
+            }}
+          >
             {message}
           </p>
         )}
@@ -156,11 +195,14 @@ function Auth() {
 const inputStyle = {
   display: "block",
   width: "100%",
-  marginBottom: "1rem",
+  marginBottom: "0.9rem",
   padding: "0.7rem",
-  border: "1px solid #ddd",
-  borderRadius: "0.4rem",
+  border: "1px solid rgba(123, 111, 177, 0.35)",
+  borderRadius: "0.5rem",
   fontSize: "0.95rem",
+  outline: "none",
+  backgroundColor: "rgba(255,255,255,0.96)",
+  color: "#3f345f",
 };
 
 export default Auth;

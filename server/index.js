@@ -21,60 +21,65 @@ dotenv.config();
 const app = express();
 const server = http.createServer(app);
 
-// ✅ Socket.IO setup
+// ✅ Setup Socket.IO
 const io = new Server(server, {
   cors: {
-    origin: "http://localhost:5173", // frontend
+    origin: "http://localhost:5173", // frontend origin
     methods: ["GET", "POST"],
   },
 });
+
+// ✅ Make io available to routes (for real-time match events)
+app.set("io", io);
 
 // ✅ Socket.IO connection handling
 io.on("connection", (socket) => {
   console.log("🟢 User connected:", socket.id);
 
-  // User joins personal room (for private messages)
+  // ✅ Join user’s private room
   socket.on("joinRoom", (userId) => {
-    socket.join(userId);
-    console.log(`👤 User ${userId} joined their room`);
+    if (userId) {
+      socket.join(userId);
+      console.log(`👤 User ${userId} joined their private room`);
+    }
   });
 
-  // ✅ Handle chat messages
+  // ✅ Handle chat messages (saved to DB + real-time emit)
   socket.on("sendMessage", async ({ senderId, receiverId, message }) => {
     try {
-      // Save message to database
-      const newMessage = new Chat({ senderId, receiverId, message });
-      await newMessage.save();
+      if (!senderId || !receiverId || !message) return;
 
-      // Send message to receiver in real-time
+      const newMessage = new Chat({ senderId, receiverId, message });
+      await newMessage.save(); // 🔐 this keeps full history
+
+      // Emit to receiver in real-time
       io.to(receiverId).emit("receiveMessage", {
         senderId,
         message,
         createdAt: newMessage.createdAt,
       });
 
-      console.log(`💬 Message from ${senderId} → ${receiverId}: ${message}`);
+      console.log(`💬 ${senderId} → ${receiverId}: ${message}`);
     } catch (error) {
       console.error("❌ Error saving message:", error);
     }
   });
 
-  // ✅ User disconnects
+  // ✅ Disconnect
   socket.on("disconnect", () => {
     console.log("🔴 User disconnected:", socket.id);
   });
 });
 
+// ✅ Middleware
 app.use(cors());
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
 // ✅ Ensure uploads folder exists
-if (!fs.existsSync("uploads")) {
-  fs.mkdirSync("uploads");
-}
+if (!fs.existsSync("uploads")) fs.mkdirSync("uploads");
 
-// ✅ Serve uploaded files (PDFs + images)
+// ✅ Serve uploaded files (images + PDFs)
 app.use("/uploads", express.static("uploads"));
 
 // ✅ MongoDB Connection
@@ -83,14 +88,12 @@ mongoose
   .then(() => console.log("✅ MongoDB connected"))
   .catch((err) => console.error("❌ MongoDB connection error:", err));
 
-// ✅ Multer Setup
+// ✅ Multer setup for file uploads
 const storage = multer.diskStorage({
   destination: "uploads/",
-  filename: (req, file, cb) => {
-    cb(null, Date.now() + path.extname(file.originalname));
-  },
+  filename: (req, file, cb) =>
+    cb(null, Date.now() + path.extname(file.originalname)),
 });
-
 const upload = multer({
   storage,
   limits: { fileSize: 25 * 1024 * 1024 },
@@ -102,15 +105,13 @@ const upload = multer({
       "image/jpg",
       "image/webp",
     ];
-    if (!allowed.includes(file.mimetype)) {
-      cb(new Error("Only PDF and image files are allowed"));
-    } else {
-      cb(null, true);
-    }
+    if (!allowed.includes(file.mimetype))
+      cb(new Error("Only PDF and image files allowed"));
+    else cb(null, true);
   },
 });
 
-// ✅ Register
+// ✅ REGISTER
 app.post("/api/register", async (req, res) => {
   try {
     const { name, email, password, confirmPassword } = req.body;
@@ -132,7 +133,7 @@ app.post("/api/register", async (req, res) => {
   }
 });
 
-// ✅ Login
+// ✅ LOGIN
 app.post("/api/login", async (req, res) => {
   try {
     const { email, password } = req.body;
@@ -162,12 +163,12 @@ app.post("/api/login", async (req, res) => {
   }
 });
 
-// ✅ Logout
+// ✅ LOGOUT
 app.post("/api/logout", (req, res) => {
   res.json({ message: "Logged out successfully" });
 });
 
-// ✅ Create / Update Profile
+// ✅ CREATE / UPDATE PROFILE
 app.post(
   "/api/profile",
   upload.fields([
@@ -188,9 +189,8 @@ app.post(
         age,
       } = req.body;
 
-      if (!userId || userId === "null" || userId === "undefined") {
-        return res.status(400).json({ message: "Invalid or missing userId" });
-      }
+      if (!userId)
+        return res.status(400).json({ message: "Missing userId" });
 
       const formattedSkillsHave = Array.isArray(skillsHave)
         ? skillsHave
@@ -205,7 +205,6 @@ app.post(
         : [];
 
       let profile = await Profile.findOne({ userId });
-
       const profileData = {
         userId,
         education,
@@ -241,15 +240,14 @@ app.post(
       }
     } catch (error) {
       console.error("❌ Error saving profile:", error);
-      res.status(500).json({
-        message: "Error saving profile",
-        error: error.message,
-      });
+      res
+        .status(500)
+        .json({ message: "Error saving profile", error: error.message });
     }
   }
 );
 
-// ✅ Fetch Profile
+// ✅ FETCH PROFILE
 app.get("/api/profile/:userId", async (req, res) => {
   try {
     const profile = await Profile.findOne({ userId: req.params.userId });
@@ -263,7 +261,7 @@ app.get("/api/profile/:userId", async (req, res) => {
   }
 });
 
-// ✅ Chat History (for reloading old messages)
+// ✅ CHAT HISTORY (for reloading old messages)
 app.get("/api/chat/:senderId/:receiverId", async (req, res) => {
   try {
     const { senderId, receiverId } = req.params;
@@ -276,7 +274,7 @@ app.get("/api/chat/:senderId/:receiverId", async (req, res) => {
 
     res.json(messages);
   } catch (error) {
-    console.error("❌ Error fetching chat:", error);
+    console.error("❌ Chat History Error:", error);
     res.status(500).json({ message: "Error fetching chat", error });
   }
 });
@@ -284,8 +282,10 @@ app.get("/api/chat/:senderId/:receiverId", async (req, res) => {
 // ✅ ROUTES
 app.use("/api", dashboardRoutes);
 app.use("/api/users", userRoutes);
-app.use("/api/match", matchRoutes); // ✅ Added match route
+app.use("/api/match", matchRoutes);
 
 // ✅ Start Server
 const PORT = process.env.PORT || 5000;
-server.listen(PORT, () => console.log(`🚀 Server running on port ${PORT}`));
+server.listen(PORT, () =>
+  console.log(`🚀 Server running on port ${PORT}`)
+);

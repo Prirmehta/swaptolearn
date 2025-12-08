@@ -3,6 +3,7 @@ import jwt from "jsonwebtoken";
 import dotenv from "dotenv";
 import Profile from "./Profile.js";
 import User from "./User.js";
+import Match from "./Match.js";   // ✅ ADDED for filtering matched profiles
 
 dotenv.config();
 const router = express.Router();
@@ -23,19 +24,43 @@ const authMiddleware = async (req, res, next) => {
   }
 };
 
-// ✅ Get all user profiles (except the logged-in one)
+// ✅ UPDATED: Get all user profiles EXCEPT yourself AND EXCEPT mutual matches
 router.get("/", authMiddleware, async (req, res) => {
   try {
-    const profiles = await Profile.find({ userId: { $ne: req.user.id } })
-      .populate("userId", "name")
-      .select("about skillsHave skillsWant profilePhoto name");
+    const myId = req.user.id;
+
+    // 🔥 Fetch all mutual matches involving this user
+    const mutuals = await Match.find({
+      $or: [{ liker: myId }, { liked: myId }],
+      isMutual: true
+    });
+
+    // 🔥 Collect partner IDs to exclude
+    const excludeIds = new Set();
+    mutuals.forEach((m) => {
+      const partner =
+        String(m.liker) === String(myId) ? m.liked : m.liker;
+      excludeIds.add(String(partner));
+    });
+
+    // Always exclude myself too
+    excludeIds.add(String(myId));
+
+    // 🔥 Fetch profiles EXCEPT matched & except self
+    const profiles = await Profile.find({
+      userId: { $nin: Array.from(excludeIds) }
+    })
+      .populate("userId", "name email")
+      .select("userId about skillsHave skillsWant profilePhoto name");
 
     if (!profiles || profiles.length === 0) {
-      return res.status(404).json({ message: "No profiles found" });
+      return res.json([]); // return empty list, not error
     }
 
+    // Format the response same as your original
     const formattedProfiles = profiles.map((p) => ({
       _id: p._id,
+      userId: p.userId?._id?.toString() || null,
       name: p.name || p.userId?.name || "Anonymous",
       about: p.about || "No bio provided yet.",
       skillsHave: p.skillsHave || [],
@@ -46,9 +71,7 @@ router.get("/", authMiddleware, async (req, res) => {
     res.json(formattedProfiles);
   } catch (error) {
     console.error("❌ Error fetching profiles:", error);
-    res
-      .status(500)
-      .json({ message: "Server error", error: error.message });
+    res.status(500).json({ message: "Server error", error: error.message });
   }
 });
 
@@ -57,7 +80,7 @@ router.get("/me", authMiddleware, async (req, res) => {
   try {
     const profile = await Profile.findOne({ userId: req.user.id }).populate(
       "userId",
-      "name"
+      "name email"
     );
     if (!profile)
       return res.status(404).json({ message: "Profile not found" });
@@ -65,9 +88,7 @@ router.get("/me", authMiddleware, async (req, res) => {
     res.json(profile);
   } catch (error) {
     console.error("❌ Error fetching profile:", error);
-    res
-      .status(500)
-      .json({ message: "Server error", error: error.message });
+    res.status(500).json({ message: "Server error", error: error.message });
   }
 });
 
@@ -91,54 +112,63 @@ router.put("/update", authMiddleware, async (req, res) => {
     });
   } catch (error) {
     console.error("❌ Error updating profile:", error);
-    res
-      .status(500)
-      .json({ message: "Server error", error: error.message });
+    res.status(500).json({ message: "Server error", error: error.message });
   }
 });
 
-
-// 🟣 NEW: Handle Like / Match Requests (for SkillSwap matching)
+// 🟣 Handle Like / Match Requests (for SkillSwap)
 router.post("/like", authMiddleware, async (req, res) => {
   try {
-    const { likedUserId } = req.body;
+    const { likedProfileId } = req.body;
+    const userId = req.user.id;
 
-    if (!likedUserId)
-      return res.status(400).json({ message: "Liked user ID is required" });
+    if (!likedProfileId)
+      return res.status(400).json({ message: "Liked user ID required" });
 
-    const currentUser = await User.findById(req.user.id);
-    const likedUser = await User.findById(likedUserId);
+    const currentUser = await User.findById(userId);
+    const likedUser = await User.findById(likedProfileId);
 
     if (!currentUser || !likedUser)
       return res.status(404).json({ message: "User not found" });
 
-    // ✅ Add liked user to "likes" array
     if (!currentUser.likes) currentUser.likes = [];
-    if (!currentUser.likes.includes(likedUserId)) {
-      currentUser.likes.push(likedUserId);
+    if (!likedUser.likes) likedUser.likes = [];
+
+    if (!currentUser.likes.includes(likedProfileId)) {
+      currentUser.likes.push(likedProfileId);
       await currentUser.save();
     }
 
-    // ✅ Check if mutual like exists
-    const isMatch = likedUser.likes && likedUser.likes.includes(req.user.id);
+    const isMatch = likedUser.likes.includes(userId);
 
     if (isMatch) {
-      // ✅ Emit match event via Socket.IO
-      if (req.app.get("io")) {
-        const io = req.app.get("io");
-        io.emit("newMatch", {
-          users: [req.user.id, likedUserId],
-          message: "It’s a match! Let’s chat and start learning together!",
+      const partner = await Profile.findOne({ userId: likedProfileId });
+
+      const io = req.app.get("io");
+      if (io) {
+        io.emit("match:created", {
+          matched: true,
+          partner: {
+            name: partner?.name || "User",
+            profilePhoto: partner?.profilePhoto || "/default-avatar.png",
+            id: likedProfileId,
+          },
         });
       }
 
+      console.log(`🎉 Match between ${userId} and ${likedProfileId}`);
+
       return res.json({
-        match: true,
-        message: "It’s a match! You both liked each other.",
+        matched: true,
+        partner: {
+          name: partner?.name || "User",
+          profilePhoto: partner?.profilePhoto || "/default-avatar.png",
+          id: likedProfileId,
+        },
       });
     }
 
-    res.json({ match: false, message: "Like registered successfully." });
+    res.json({ matched: false, message: "Like registered successfully." });
   } catch (error) {
     console.error("❌ Error handling like:", error);
     res.status(500).json({ message: "Server error", error: error.message });
